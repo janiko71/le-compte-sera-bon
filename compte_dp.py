@@ -1,380 +1,191 @@
 #!/usr/bin/env python3
-#
-#  ----------
-#
-#  Recherche de solution pour "le compte est bon" (version optimisee)
-#
-#  Idees principales :
-#
-#  - DP sur sous-ensembles (bitmask) : chaque etat = un sous-ensemble des plaques
-#  - Memoisation des resultats par sous-ensemble pour ne pas recalculer les memes choses
-#  - Reductions de symetrie (commutativite, partitions en double)
-#  - Limite optionnelle sur les valeurs intermediaires (heuristique)
-#
-#  ----------
-#
+"""Résout Le compte est bon par programmation dynamique sur sous-ensembles."""
 
+import argparse
+from collections import Counter
 import random
 import re
-import signal
-import sys
 import time
-from typing import Dict, Set, List, Tuple, Optional
+from typing import Dict, List, Optional, Set, Tuple
 
-# --------------------------------------------------------------
-#  Liste officielle des 24 plaques (1..10 en double + 25/50/75/100 en simple)
-# --------------------------------------------------------------
+
 PLAQUES = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 25, 50, 75, 100]
 
 
-# --------------------------------------------------------------
 def tirage_aleatoire(n: int = 6) -> List[int]:
-# --------------------------------------------------------------
-
-    """
-        Tirage aleatoire de n plaques sans remise.
-    """
-
-    plaques = PLAQUES[:]
-    tirage = []
-    for _ in range(n):
-        rg = random.randrange(0, len(plaques))
-        tirage.append(plaques[rg])
-        plaques.remove(plaques[rg])
-    return tirage
+    """Tire des plaques sans remise."""
+    return random.sample(PLAQUES, n)
 
 
-# --------------------------------------------------------------
-def _ajoute_resultat(
-    results: Dict[int, Set[str]],
-    value: int,
-    exprs: Set[str],
-    cap: Optional[int],
-) -> None:
-# --------------------------------------------------------------
-
-    """
-        Ajoute un resultat possible a un etat de DP.
-
-        - "results" est un dict: valeur -> set(expressions)
-        - "cap" est une limite optionnelle (heuristique). Si None, pas de limite.
-    """
-
-    if cap is not None and value > cap:
-        return
-    if value not in results:
-        results[value] = set()
-    results[value].update(exprs)
-
-
-# --------------------------------------------------------------
 def _combine_expressions(a: int, b: int, ea: Set[str], eb: Set[str]) -> Dict[int, Set[str]]:
-# --------------------------------------------------------------
-
-    """
-        Combine toutes les expressions de "a" avec celles de "b" via les 4 operations.
-
-        Retourne un dict: valeur -> set(expressions).
-
-        IMPORTANT: cette fonction suppose que les reductions de symetrie
-        (a <= b pour les operations commutatives) ont deja ete gerees par l'appelant.
-    """
-
-    out: Dict[int, Set[str]] = {}
-
-    # Addition (commutative)
-
-    val = a + b
-    if val != a and val != b:
-        exprs = {f"({xa} + {xb})" for xa in ea for xb in eb}
-        out[val] = exprs
-
-    # Multiplication (commutative)
-
-    if a != 1 and b != 1:
-        val = a * b
-        if val != a and val != b:
-            exprs = {f"({xa} x {xb})" for xa in ea for xb in eb}
-            out[val] = exprs
-
-    # Soustraction (resultat positif), dans les deux sens
-
+    """Combine deux sous-ensembles dans toutes les orientations autorisées."""
     if a > b:
-        val = a - b
-        if val != a and val != b:
-            exprs = {f"({xa} - {xb})" for xa in ea for xb in eb}
-            out[val] = exprs
-    elif b > a:
-        val = b - a
-        if val != a and val != b:
-            exprs = {f"({xb} - {xa})" for xa in ea for xb in eb}
-            out[val] = exprs
+        a, b = b, a
+        ea, eb = eb, ea
 
-    # Division entiere exacte, dans les deux sens
+    resultats: Dict[int, Set[str]] = {}
+    for gauche in ea:
+        for droite in eb:
+            # À valeur égale, le texte départage les opérandes commutatifs.
+            premier, second = gauche, droite
+            if a == b and premier > second:
+                premier, second = second, premier
 
-    if b > 1 and a % b == 0:
-        val = a // b
-        if val != a and val != b:
-            exprs = {f"({xa} : {xb})" for xa in ea for xb in eb}
-            out[val] = exprs
-    if a > 1 and b % a == 0:
-        val = b // a
-        if val != a and val != b:
-            exprs = {f"({xb} : {xa})" for xa in ea for xb in eb}
-            out[val] = exprs
+            resultats.setdefault(a + b, set()).add(f"({premier} + {second})")
+            resultats.setdefault(a * b, set()).add(f"({premier} x {second})")
+            if b > a:
+                resultats.setdefault(b - a, set()).add(f"({droite} - {gauche})")
+            if b % a == 0:
+                quotients = resultats.setdefault(b // a, set())
+                quotients.add(f"({droite} : {gauche})")
+                if a == b:
+                    quotients.add(f"({gauche} : {droite})")
 
-    return out
+    return resultats
 
 
-# --------------------------------------------------------------
+def _ordre_expression(expression: str) -> Tuple[int, str]:
+    # Chaque opération du solveur ajoute une paire de parenthèses.
+    return expression.count("("), expression
+
+
 def solve_compte(
     tirage: List[int],
     cible: int,
     cap: Optional[int] = None,
 ) -> Tuple[Set[str], Optional[Tuple[int, str]], int, Optional[Tuple[str, float]]]:
-# --------------------------------------------------------------
+    """Renvoie les solutions exactes, le meilleur calcul, le compteur et le premier exact.
 
+    Le premier résultat exact est accompagné de son délai de découverte.
+    Un plafond éventuel interdit de réutiliser les résultats calculés au-dessus
+    de ce plafond comme opérandes.
     """
-        Fonction principale de resolution.
+    if any(type(valeur) is not int or valeur <= 0 for valeur in tirage):
+        raise ValueError("Les plaques doivent être des entiers strictement positifs.")
 
-        - "tirage" est la liste des plaques
-        - "cible" est le nombre a atteindre
-        - "cap" limite (optionnellement) les valeurs intermediaires
+    debut = time.perf_counter()
+    # dp[masque] associe chaque valeur aux expressions du sous-ensemble.
+    dp: List[Dict[int, Set[str]]] = [dict() for _ in range(1 << len(tirage))]
+    for indice, valeur in enumerate(tirage):
+        dp[1 << indice][valeur] = {str(valeur)}
 
-        Retour:
-
-        - toutes les solutions exactes (set d'expressions)
-        - la meilleure solution approchee (valeur, expression) si pas d'exacte
-        - le nombre de combinaisons testees
-        - la premiere solution exacte trouvee (expression, duree) si elle existe
-    """
-
-    n = len(tirage)
-    if n == 0:
-        return set(), None, 0
-
-    # dp[mask] -> dict: valeur -> set(expressions)
-    #
-    # "mask" est un bitmask representant un sous-ensemble de plaques:
-    #
-    # - bit i a 1 => la plaque i est incluse dans le sous-ensemble
-    # - exemple pour n=4, mask=0b1011 => plaques 0,1,3
-    dp: List[Dict[int, Set[str]]] = [dict() for _ in range(1 << n)]
-
-    # Initialisation des singletons
-    #
-    # Un seul nombre = une seule expression possible
-
-    for i, val in enumerate(tirage):
-        dp[1 << i][val] = {str(val)}
-
-    # Variables de suivi de la meilleure solution (approchee ou exacte)
-
-    best_distance = None
-    best_value = None
-    best_expr = None
     solutions: Set[str] = set()
-    first_solution = None
-    combinaisons_testees = 0
-    t0 = time.time()
-    ts = None
+    meilleur = None
+    meilleur_ordre = None
+    premier_exact = None
+    combinaisons = 0
 
-# --------------------------------------------------------------
-    def affiche_etat() -> None:
-# --------------------------------------------------------------
+    def noter_premier_exact(expressions: Set[str]) -> None:
+        nonlocal premier_exact
+        if premier_exact is None:
+            premier_exact = (min(expressions, key=_ordre_expression), time.perf_counter() - debut)
 
-        """
-            Affichage en temps reel, sur la meme ligne.
-        """
+    def examiner(valeur: int, expressions: Set[str]) -> None:
+        nonlocal meilleur, meilleur_ordre
+        if valeur == cible:
+            solutions.update(expressions)
 
-        str_nb = "{:,}".format(combinaisons_testees).replace(",", " ")
-        if len(solutions) == 0:
-            msg = "Meilleure solution trouvee : {}, nombre de combinaisons testees : {}".format(
-                best_expr if best_expr is not None else "None",
-                str_nb,
-            )
-        else:
-            duree = (ts - t0) if ts is not None else 0.0
-            msg = "Premiere solution trouvee : {} en {:.2f} sec, nombre de combinaisons testees : {}".format(
-                best_expr,
-                duree,
-                str_nb,
-            )
-        # On ajoute des espaces pour effacer une eventuelle ligne plus longue precedente
-        print(msg + (" " * 20), end="\r", flush=True)
+        distance = abs(valeur - cible)
+        if meilleur_ordre is None or distance <= meilleur_ordre[0]:
+            operations, expression = min(map(_ordre_expression, expressions))
+            ordre = (distance, operations, expression)
+            if meilleur_ordre is None or ordre < meilleur_ordre:
+                meilleur_ordre = ordre
+                meilleur = (valeur, expression)
 
-# --------------------------------------------------------------
-    def maj_best(value: int, expr: str) -> None:
-# --------------------------------------------------------------
-
-        """
-            Met a jour la meilleure solution globale si on se rapproche de la cible.
-        """
-
-        nonlocal best_distance, best_value, best_expr
-        dist = abs(value - cible)
-        if best_distance is None or dist < best_distance:
-            best_distance = dist
-            best_value = value
-            best_expr = expr
-            affiche_etat()
-
-    # Parcours de tous les masques (tous les sous-ensembles de plaques)
-
-    for mask in range(1, 1 << n):
-
-        # Cas des singletons
-        #
-        # Aucun calcul a faire, on a deja la valeur
-
-        if mask & (mask - 1) == 0:
-            val = next(iter(dp[mask].keys()))
-            expr = next(iter(dp[mask][val]))
-            maj_best(val, expr)
-            if val == cible:
-                solutions.add(expr)
-                if ts is None:
-                    ts = time.time()
-                if first_solution is None:
-                    first_solution = (expr, ts - t0)
-                affiche_etat()
+    for masque in range(1, len(dp)):
+        if masque & (masque - 1) == 0:
+            for valeur, expressions in dp[masque].items():
+                if valeur == cible:
+                    noter_premier_exact(expressions)
+                examiner(valeur, expressions)
             continue
 
-        # Cas general:
-        #
-        # On partitionne "mask" en deux sous-masques non vides,
-        # puis on combine toutes les valeurs possibles de ces deux sous-ensembles.
+        # Chaque partition est parcourue une fois. Les deux états sont déjà calculés.
+        sous_masque = (masque - 1) & masque
+        while sous_masque:
+            autre = masque ^ sous_masque
+            if sous_masque < autre:
+                for a, ea in dp[sous_masque].items():
+                    for b, eb in dp[autre].items():
+                        resultats = _combine_expressions(a, b, ea, eb)
+                        combinaisons += len(resultats)
+                        if cible in resultats:
+                            noter_premier_exact(resultats[cible])
+                        for valeur, expressions in resultats.items():
+                            if cap is None or valeur <= cap:
+                                dp[masque].setdefault(valeur, set()).update(expressions)
+                            else:
+                                examiner(valeur, expressions)
+            sous_masque = (sous_masque - 1) & masque
 
-        submask = (mask - 1) & mask
-        while submask:
-            other = mask ^ submask
-            if submask < other:  # evite les doubles partitions (A|B et B|A)
-                left = dp[submask]
-                right = dp[other]
-                for a, ea in left.items():
-                    for b, eb in right.items():
-                        a_cur = a
-                        b_cur = b
-                        ea_cur = ea
-                        eb_cur = eb
-                        # Pour operations commutatives, on force a <= b
-                        #
-                        # On elimine ainsi les symetries a+b et b+a, a*b et b*a.
-                        if a_cur > b_cur:
-                            a_cur, b_cur = b_cur, a_cur
-                            ea_cur, eb_cur = eb_cur, ea_cur
-                        combined = _combine_expressions(a_cur, b_cur, ea_cur, eb_cur)
-                        for val, exprs in combined.items():
-                            # On compte les combinaisons testees
-                            #
-                            # (approximation du travail fait, utile pour comparer)
-                            combinaisons_testees += 1
-                            _ajoute_resultat(dp[mask], val, exprs, cap)
-                            for expr in exprs:
-                                maj_best(val, expr)
-                                if val == cible:
-                                    solutions.add(expr)
-                                    if ts is None:
-                                        ts = time.time()
-                                    if first_solution is None:
-                                        first_solution = (expr, ts - t0)
-                                    affiche_etat()
-            submask = (submask - 1) & mask
+        for valeur, expressions in dp[masque].items():
+            examiner(valeur, expressions)
 
-    # Formate la meilleure solution (approchee si pas d'exacte)
-
-    best = None
-
-    if best_value is not None and best_expr is not None:
-        best = (best_value, best_expr)
-
-    return solutions, best, combinaisons_testees, first_solution
+    return solutions, meilleur, combinaisons, premier_exact
 
 
-# --------------------------------------------------------------
-def main() -> None:
-# --------------------------------------------------------------
+def main(argv: Optional[List[str]] = None) -> None:
+    parser = argparse.ArgumentParser(description="Résout un tirage du jeu Le compte est bon.")
+    parser.add_argument("--plaques", nargs=6, type=int, help="les six plaques du tirage")
+    parser.add_argument("--cible", type=int, help="le nombre à atteindre, de 100 à 999")
+    parser.add_argument("--toutes", action="store_true", help="affiche toutes les solutions exactes")
+    args = parser.parse_args(argv)
+    tirage = args.plaques
+    cible = args.cible
 
-    """
-        Entree utilisateur, lancement du calcul, puis affichage des resultats.
-    """
+    interactif = tirage is None and cible is None
 
-    c = input("Entrez les 6 nombres du tirage (plaques) : ")
-    if c.strip() == "":
-        # Si vide, on genere un tirage aleatoire
-        tirage = tirage_aleatoire(6)
-    else:
-        # Separation souple (espaces, virgules, points-virgules, etc.)
-        tirage = [int(s) for s in re.split(r"[, :;/]", c.strip()) if s != ""]
+    if interactif:
+        saisie = input("Entrez les 6 nombres du tirage (plaques) : ").strip()
+        if saisie:
+            try:
+                tirage = [int(s) for s in re.split(r"[,\s:;/]+", saisie) if s]
+            except ValueError:
+                parser.error("les plaques doivent être des nombres entiers.")
 
-    d = input("Entrez le nombre a trouver : ")
-    if d.strip() == "":
-        # Si vide, on genere une cible aleatoire entre 100 et 999
-        cible = random.randrange(100, 999)
-    else:
-        cible = int(d)
+    if tirage is None:
+        tirage = tirage_aleatoire()
+    if len(tirage) != 6:
+        parser.error("saisissez exactement six plaques.")
+    if Counter(tirage) - Counter(PLAQUES):
+        parser.error("le tirage doit respecter les valeurs et le nombre d’exemplaires des 24 plaques.")
 
-    # Optionnel: limite des valeurs intermediaires
-    #
-    # - None => pas de limite (exact)
-    # - un entier => coupe certains chemins pour accelerer (heuristique)
+    if interactif:
+        saisie = input("Entrez le nombre à trouver : ").strip()
+        if saisie:
+            try:
+                cible = int(saisie)
+            except ValueError:
+                parser.error("la cible doit être un nombre entier.")
 
-    cap = None
+    if cible is None:
+        cible = random.randint(100, 999)
+    if not 100 <= cible <= 999:
+        parser.error("la cible doit être comprise entre 100 et 999.")
 
-    print("\nNombre a trouver : {}".format(cible))
-    print("Tirage : {}".format(" ".join(str(x) for x in tirage)))
-    print()
+    print(f"Nombre à trouver : {cible}")
+    print("Tirage :", *tirage)
+    debut = time.perf_counter()
+    solutions, meilleur, combinaisons, _ = solve_compte(tirage, cible)
+    duree = time.perf_counter() - debut
 
-    # Mesure du temps de calcul
-
-    t0 = time.time()
-    solutions, best, nbc, first_solution = solve_compte(tirage, cible, cap=cap)
-    t1 = time.time()
-
-    # Termine l'affichage en temps reel sur une ligne propre
-
-    print()
-
-    if solutions:
-        # Cas solution exacte
-        #
-        # On affiche d'abord la premiere solution trouvee, puis toutes les solutions exactes
-        if first_solution is not None:
-            expr, duree = first_solution
-            print("Premiere solution trouvee : {} = {} (en {:.2f} sec)".format(cible, expr, duree))
-            print()
-            print("Toutes les solutions exactes :")
-        for expr in sorted(solutions):
-            print(f"{cible} = {expr}")
-    else:
-        # Sinon on affiche la meilleure valeur approchee
-        if best is None:
-            print("Aucune solution.")
+    if solutions and args.toutes:
+        for expression in sorted(solutions, key=_ordre_expression):
+            print(f"{cible} = {expression}")
+    elif meilleur is not None:
+        valeur, expression = meilleur
+        if valeur == cible:
+            print(f"{cible} = {expression}")
         else:
-            print("Solution la plus proche trouvee : {} = {}".format(best[0], best[1]))
+            print(f"Solution la plus proche : {valeur} = {expression} (écart de {abs(cible - valeur)})")
 
-    # Affichage du nombre de combinaisons et du temps total
-    str_nb = "{:,}".format(nbc).replace(",", " ")
-    print("\nDuree de la recherche : {:.2f} sec, avec {} combinaisons testees.\n".format(t1 - t0, str_nb))
+    compteur = f"{combinaisons:,}".replace(",", " ")
+    print(f"Durée de la recherche : {duree:.2f} s, {compteur} combinaisons testées.")
 
 
 if __name__ == "__main__":
-
-# --------------------------------------------------------------
-    def signal_handler(sig, frame):
-# --------------------------------------------------------------
-
-        """
-            Fonction a executer lorsque CTRL+C est presse.
-        """
-
-        print("\nSignal d'interruption capte, arret du programme.")
-        sys.exit(0)
-
-    signal.signal(signal.SIGINT, signal_handler)
-
     try:
         main()
     except KeyboardInterrupt:
-        print("\nSignal d'interruption capte, arret du programme.")
-        sys.exit(0)
+        print("\nRecherche interrompue.")

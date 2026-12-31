@@ -8,126 +8,64 @@ Il s'agit de retrouver (calculer) un nombre compris entre 100 et 999, à partir 
 
 Tous les nombres de ce problème doivent être des entiers positifs, y compris les résultats intermédiaires.
  
-Ce programme teste **toutes** les combinaisons possibles, donnant ainsi toutes les solutions. Si aucune solution n'est trouvée, on retourne la solution donnant le résultat **le plus proche** (qu'il soit supérieur ou inférieur au nombre recherché).
+Une plaque peut être utilisée au plus une fois. Le solveur cherche aussi les
+calculs qui n'utilisent qu'une partie du tirage.
 
-## Algorithme amélioré (compte_dp.py)
+## Utilisation
 
-La version `compte_dp.py` utilise une **programmation dynamique sur sous-ensembles** pour éviter de recalculer les mêmes combinaisons. L'idée est de construire toutes les valeurs possibles pour chaque sous-ensemble de plaques, puis de combiner ces sous-ensembles pour former des ensembles plus grands.
+Le point d'entrée est `compte_dp.py`. Il utilise uniquement la bibliothèque
+standard de Python 3.
 
-### Représentation des sous-ensembles
-
-On représente un sous-ensemble de plaques par un **bitmask** :
-
-- si le bit `i` vaut 1, la plaque `i` est incluse
-- exemple avec 4 plaques : `mask = 0b1011` signifie plaques `0, 1 et 3`
-
-On stocke les résultats sous la forme :
-
-- `dp[mask]` = dictionnaire `valeur -> {expressions}`
-- chaque expression est une chaîne représentant le calcul
-
-### Initialisation
-
-Pour chaque plaque prise seule (`mask` avec un seul bit à 1), on sait déjà :
-
-- valeur = la plaque
-- expression = `"valeur"`
-
-Ainsi, `dp[1 << i][tirage[i]] = {str(tirage[i])}`.
-
-### Construction par partitions
-
-Pour chaque `mask` (sous-ensemble non vide), on le **partitionne** en deux sous-ensembles non vides `A` et `B` :
-
-- on parcourt tous les sous-masques `submask` de `mask`
-- on pose `A = submask` et `B = mask ^ submask`
-- on ne garde que les partitions où `A < B` pour éviter les doublons
-
-Pour chaque valeur possible dans `dp[A]` et `dp[B]`, on combine les expressions et on range les résultats dans `dp[mask]`. Comme les états des deux sous-ensembles sont déjà calculés, chaque plaque est utilisée au plus une fois et chaque combinaison de plaques est construite à partir de résultats plus petits.
-
-### Combinaisons autorisées
-
-Les opérations sont les 4 opérations classiques, avec les contraintes :
-
-- **addition** : toujours autorisée, commutative
-- **multiplication** : autorisée, commutative (on évite les multiplications triviales par 1)
-- **soustraction** : on teste les deux ordres (`a - b` et `b - a`) et on conserve seulement les résultats strictement positifs
-- **division entière** : on teste les deux ordres et on conserve seulement les divisions exactes de résultat entier positif
-
-Chaque combinaison génère une nouvelle valeur et une ou plusieurs expressions.
-
-### Réduction de symétries
-
-Deux optimisations majeures limitent les doublons :
-
-1) **Commutativité**  
-  Pour `+` et `x`, on impose `a <= b`.
-  Ainsi, `a + b` et `b + a` ne sont pas calculés deux fois. Cette réduction ne s'applique pas à `-` et `:` : les deux ordres sont examinés, car ils peuvent produire des résultats différents.
-
-2) **Partitions en double**  
-   Les partitions `A|B` et `B|A` sont équivalentes, on ne garde que `A < B`.
-
-### Mémorisation et accumulation des résultats
-
-Chaque résultat est mémorisé dans `dp[mask]`.  
-Ainsi, si un même sous-ensemble réapparaît, on réutilise immédiatement toutes ses valeurs calculées.
-
-### Suivi de la meilleure solution
-
-Le programme maintient à tout moment :
-
-- la distance minimale à la cible
-- la meilleure expression correspondante
-
-Si une valeur exacte est atteinte, toutes les expressions exactes sont stockées.
-
-### Heuristique optionnelle (cap)
-
-Un **cap** (plafond) sur les valeurs intermédiaires peut être activé :
-
-- `cap = None` : recherche exacte complète
-- `cap = N` : on ignore les valeurs > N (plus rapide, mais non exhaustif)
-
-### Résultat final
-
-À la fin :
-
-- si des solutions exactes existent : on les affiche toutes
-- sinon : on affiche la valeur la plus proche et son expression
-
-### Pseudo-code (résumé)
-
-```text
-dp[mask] = dict(value -> set(expr))
-
-pour chaque plaque i:
-  dp[1<<i][tirage[i]] = {str(tirage[i])}
-  maj_best(tirage[i], str(tirage[i]))
-
-pour mask de 1 à (1<<n)-1:
-  si mask est un singleton: continuer
-  pour chaque submask propre de mask:
-    other = mask ^ submask
-    si submask < other:
-      pour chaque (a, ea) dans dp[submask]:
-        pour chaque (b, eb) dans dp[other]:
-          ordonner a,b pour + et x
-          calculer a + b et a x b
-          calculer a - b et b - a si le résultat est positif
-          calculer a : b et b : a si la division est exacte
-          ajouter chaque résultat à dp[mask]
-          maj_best(valeur, expression)
-          si valeur == cible: stocker solution exacte
+```sh
+python3 compte_dp.py --plaques 7 8 3 50 5 8 --cible 949
+python3 compte_dp.py --plaques 7 8 3 50 5 8 --cible 949 --toutes
+python3 compte_dp.py
 ```
 
-### Complexité (intuition)
+Par défaut, le programme affiche le calcul exact le plus court, mesuré en nombre
+d'opérations. En l'absence de solution exacte, il affiche la valeur la plus
+proche, au-dessus ou au-dessous de la cible, et son écart. Parmi les calculs à
+même écart, il privilégie le moins d'opérations. À égalité, il choisit
+l'expression qui vient en premier dans l'ordre lexicographique.
 
-L'algorithme reste exponentiel, mais **beaucoup plus rapide** que la recherche brute :
+`--toutes` affiche toutes les expressions exactes distinctes, classées selon
+le même ordre. Les permutations des opérandes d'une addition ou d'une
+multiplication sont fusionnées, de même que les échanges de plaques identiques.
+Les autres différences d'écriture restent visibles, notamment le parenthésage
+et les opérations par 1.
 
-- chaque sous-ensemble est calculé **une seule fois**
-- les symétries supprimées réduisent fortement le nombre de combinaisons
+La commande sans argument ouvre la saisie interactive. La touche Entrée choisit
+un tirage ou une cible aléatoire. Avec un seul des paramètres `--plaques` ou
+`--cible`, l'autre est généré sans invite. La cible peut aller de 100 à 999 inclus.
+Le tirage doit respecter les valeurs et les quantités du jeu de plaques.
 
-En pratique, le calcul est très rapide pour 6 plaques, même sur une machine modeste.
+## Algorithme
+
+`compte_dp.py` utilise une programmation dynamique sur sous-ensembles. Chaque
+plaque occupe un bit dans le masque du tirage, y compris si plusieurs plaques
+portent la même valeur. Pour chaque masque, le solveur associe chaque valeur
+atteignable à l'ensemble des expressions qui la produisent.
+
+Il initialise les masques à une seule plaque, puis calcule les autres en
+combinant deux sous-ensembles disjoints. Il ne parcourt qu'une fois chaque
+partition et ne conserve que les soustractions strictement positives et les
+divisions entières exactes. Les expressions issues d'opérations différentes
+sont accumulées lorsqu'elles donnent une même valeur.
+
+Par défaut, la recherche ne plafonne aucune valeur intermédiaire. Pour un appel
+Python à `solve_compte`, l'option `cap` peut interdire de réutiliser les résultats
+calculés au-dessus d'un plafond. Ces valeurs restent candidates comme résultats
+finaux. Cette option peut écarter des solutions et reste désactivée en ligne de
+commande.
+
+`compte.py` contient le solveur historique. `bench.py` compare le temps
+d'exécution des deux scripts sur trois tirages reproductibles.
+
+## Tests
+
+```sh
+python3 -m unittest -v
+```
 
 ## Les 24 plaques
 
